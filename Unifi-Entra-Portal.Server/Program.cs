@@ -75,20 +75,52 @@ namespace Unifi_Entra_Portal.Server
             // request volume. Without this, anyone on the internet could
             // hammer /api/guest/authorize with guessed MACs; this doesn't
             // close that off entirely, but it blunts automated abuse.
-            // Keyed on RemoteIpAddress, which by this point already
-            // reflects the real client IP behind a trusted proxy (see
-            // UseForwardedHeaders below, which runs before routing).
+            //
+            // Two layers, because the portal is typically hosted off-site:
+            // every guest at the venue reaches it from the venue's single
+            // public (NAT) IP, so a tight per-IP limit would make all guests
+            // share one small budget. Hence a generous per-IP ceiling (the
+            // global limiter, scoped to /api/guest) against bulk abuse, plus
+            // a tight per-MAC limit on the "guest" policy against hammering
+            // one device. IPs are RemoteIpAddress, which by this point
+            // already reflects the real client IP behind a trusted proxy
+            // (see UseForwardedHeaders below, which runs before routing).
             builder.Services.AddRateLimiter(options =>
             {
                 options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
-                options.AddPolicy("guest", httpContext => RateLimitPartition.GetFixedWindowLimiter(
-                    partitionKey: httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
-                    factory: _ => new FixedWindowRateLimiterOptions
+                options.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(httpContext =>
+                {
+                    if (!httpContext.Request.Path.StartsWithSegments("/api/guest"))
                     {
-                        PermitLimit = 20,
-                        Window = TimeSpan.FromMinutes(1),
-                        QueueLimit = 0,
-                    }));
+                        return RateLimitPartition.GetNoLimiter("unlimited");
+                    }
+
+                    return RateLimitPartition.GetFixedWindowLimiter(
+                        partitionKey: httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+                        factory: _ => new FixedWindowRateLimiterOptions
+                        {
+                            PermitLimit = 120,
+                            Window = TimeSpan.FromMinutes(1),
+                            QueueLimit = 0,
+                        });
+                });
+                options.AddPolicy("guest", httpContext =>
+                {
+                    var mac = httpContext.Request.Query["mac"].ToString();
+                    if (string.IsNullOrEmpty(mac))
+                    {
+                        return RateLimitPartition.GetNoLimiter("no-mac");
+                    }
+
+                    return RateLimitPartition.GetFixedWindowLimiter(
+                        partitionKey: mac.ToLowerInvariant(),
+                        factory: _ => new FixedWindowRateLimiterOptions
+                        {
+                            PermitLimit = 10,
+                            Window = TimeSpan.FromMinutes(1),
+                            QueueLimit = 0,
+                        });
+                });
             });
 
             // Singleton: both own a single long-lived HttpClient (built once

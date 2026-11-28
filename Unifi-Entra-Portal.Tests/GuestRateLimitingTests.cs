@@ -52,18 +52,40 @@ public class GuestRateLimitingTests : IClassFixture<WebApplicationFactory<Unifi_
     }
 
     [Fact]
-    public async Task GetAgbText_WhenCalledPastTheLimit_ReturnsTooManyRequests()
+    public async Task GuestEndpoints_WhenOneIpExceedsItsCeiling_ReturnTooManyRequests()
     {
         var client = _factory.CreateClient();
 
-        // The "guest" policy allows 20 requests per minute per IP (see
-        // Program.cs) — the 21st from the same client should be rejected.
+        // The global limiter allows 120 /api/guest requests per minute per
+        // IP (see Program.cs) — generous, since a whole venue shares one
+        // public IP — so the 121st from the same client should be rejected.
         HttpResponseMessage? lastResponse = null;
-        for (var i = 0; i < 21; i++)
+        for (var i = 0; i < 121; i++)
         {
             lastResponse = await client.GetAsync("/api/guest/agb-text");
         }
 
         Assert.Equal(HttpStatusCode.TooManyRequests, lastResponse!.StatusCode);
+    }
+
+    [Fact]
+    public async Task Authorize_WhenOneMacExceedsItsLimit_ReturnsTooManyRequestsForThatMacOnly()
+    {
+        var client = _factory.CreateClient();
+
+        // agbAccepted=false is rejected with 400 before UniFi is contacted,
+        // which still counts against the "guest" policy's 10-per-minute,
+        // per-MAC budget — the 11th for the same MAC should be rejected.
+        HttpResponseMessage? lastResponse = null;
+        for (var i = 0; i < 11; i++)
+        {
+            lastResponse = await client.PostAsync("/api/guest/authorize?mac=aa:bb:cc:dd:ee:01&agbAccepted=false", null);
+        }
+
+        Assert.Equal(HttpStatusCode.TooManyRequests, lastResponse!.StatusCode);
+
+        // A different device from the same IP still gets through.
+        var otherDevice = await client.PostAsync("/api/guest/authorize?mac=aa:bb:cc:dd:ee:02&agbAccepted=false", null);
+        Assert.Equal(HttpStatusCode.BadRequest, otherDevice.StatusCode);
     }
 }
