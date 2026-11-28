@@ -86,6 +86,7 @@ into a gitignored `appsettings.Development.json`.
 | `UniFi__ControllerUrl` | If *not* cloud connector | Base URL of the console on your local network (e.g. `https://192.168.1.1`). |
 | `UniFi__SiteId` | Yes | A UUID, not the `default` slug — from `GET .../network/integration/v1/sites`, matched on `internalReference`. |
 | `UniFi__GuestNetworkCidr` | Yes, for the guest path | Subnet the guest SSID hands out addresses on (e.g. `10.10.60.0/24`). UniFi's client API reports a device's IP but not its SSID/VLAN, so this is how the guest path verifies a request actually came from the guest network. Guest sign-in is refused, not silently allowed, if this is unset. |
+| `UniFi__ClientLookupMaxAttempts` | Default `6` | How many times to look a device up in UniFi's client list (2 s apart) before giving up. UniFi's list lags behind a device that has only just joined, so a sign-in right after connecting would otherwise fail. Keep the total wait well under your reverse proxy's request timeout. |
 | `UniFi__AuthorizeDurationMinutes` | Default `1000000` (~1.9yr) | How long a member's device stays authorized before needing UniFi's own expiry as a fallback — see "How it works" above. |
 | `UniFi__GuestAuthorizeDurationMinutes` | Default `1440` (24h) | How long a guest's device stays authorized. |
 | `UniFi__AllowInsecureCertificates` | Default `false` | Only for a self-signed cert on a local (non-cloud-connector) console. |
@@ -106,7 +107,7 @@ into a gitignored `appsettings.Development.json`.
 
 | Key | Required | What it is |
 |---|---|---|
-| `Revalidation__IntervalHours` | Default `24` | How often the background job re-checks members against Entra. |
+| `Revalidation__IntervalHours` | Default `1` | How often the background job re-checks members against Entra. Kept short because revoking a device can depend on it being online during a pass — see "A couple of things worth knowing". |
 
 #### Reverse proxy (`ForwardedHeaders`)
 
@@ -199,6 +200,14 @@ health check is exposed at `/healthz`.
   against a self-signed one.
 - UniFi authorizes by MAC address, not user identity — the revalidation job
   is what actually handles offboarding, not the authorization duration.
+- UniFi's API only looks devices up while they're connected. To revoke a
+  device that's offline, the app stores its UniFi client ID at sign-in and
+  revokes by that; such a device stays tracked until it's next seen online
+  and revoked again via a normal lookup, so a revoke UniFi didn't actually
+  apply can't slip through.
+- Authorizing a device that has only just joined can take 15–20 seconds
+  while UniFi catches up. Make sure your reverse proxy's request timeout
+  is comfortably above that (30 s+).
 - Some devices use MAC randomization and will occasionally show up as
   "new" and need to re-authenticate. That's expected, not a bug.
 
