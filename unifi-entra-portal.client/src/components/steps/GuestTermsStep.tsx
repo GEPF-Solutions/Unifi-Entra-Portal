@@ -15,8 +15,6 @@ interface GuestTermsStepProps {
     onToggleAgree: () => void;
     /** Submits the accepted terms and starts guest authorization. */
     onConnect: () => void;
-    /** True while the guest authorize request is in flight. */
-    connecting: boolean;
     /** Leaves the guest flow, back to the Choose step. */
     onClose: () => void;
 }
@@ -33,7 +31,6 @@ export function GuestTermsStep({
     agreed,
     onToggleAgree,
     onConnect,
-    connecting,
     onClose,
 }: GuestTermsStepProps) {
     const validForLabel = Number.isInteger(guestSessionHours)
@@ -74,7 +71,7 @@ export function GuestTermsStep({
             <button
                 type="button"
                 className={`portal-connect-btn${agreed ? ' portal-connect-btn--enabled' : ' portal-connect-btn--disabled'}`}
-                disabled={!agreed || connecting}
+                disabled={!agreed}
                 onClick={onConnect}
             >
                 Connect
