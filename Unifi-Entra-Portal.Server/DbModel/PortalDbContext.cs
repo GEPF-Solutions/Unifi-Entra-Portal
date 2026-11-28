@@ -21,5 +21,9 @@ public class PortalDbContext : DbContext
         modelBuilder.Entity<AuthorizedGuest>()
             .HasIndex(g => g.MacAddress)
             .IsUnique();
+
+        modelBuilder.Entity<AuthorizedGuest>()
+            .Property(g => g.ClientId)
+            .HasMaxLength(64);
     }
 }

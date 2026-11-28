@@ -85,6 +85,16 @@ public class GuestController : ControllerBase
             _logger.LogWarning(ex, "Guest authorize request for {Mac} rejected: not on the configured guest network", mac);
             return StatusCode(StatusCodes.Status403Forbidden, new { success = false, error = "not_on_guest_network" });
         }
+        catch (UniFiClientNotFoundException ex)
+        {
+            _logger.LogWarning(ex, "Failed to authorize guest {Mac}: UniFi doesn't list the device as connected", mac);
+            return NotFound(new { success = false, error = "device_not_found" });
+        }
+        catch (UniFiClientNotGuestException ex)
+        {
+            _logger.LogError(ex, "Failed to authorize guest {Mac}: UniFi says its network has no guest portal; check the network's Hotspot settings", mac);
+            return Conflict(new { success = false, error = "client_not_guest" });
+        }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to authorize guest {Mac} on UniFi", mac);

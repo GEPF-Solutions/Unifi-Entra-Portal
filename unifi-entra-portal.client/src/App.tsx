@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import './styles/portal.css';
 import { LockSimpleIcon } from './components/icons/LockSimpleIcon';
 import { PortalLayout } from './components/layout/PortalLayout';
+import { AuthorizationErrorNotice } from './components/steps/AuthorizationErrorNotice';
 import { ChooseStep } from './components/steps/ChooseStep';
 import { ConnectedStep } from './components/steps/ConnectedStep';
 import { GuestTermsStep } from './components/steps/GuestTermsStep';
@@ -39,9 +40,19 @@ function App() {
     useDocumentBranding(config);
     const { clientMac, originalUrl } = usePortalRedirectParams();
     const { isAuthenticated, loading: authLoading, buildLoginUrl, buildLogoutUrl } = useAuth();
-    const memberAuthorizationStatus = useGuestAuthorization(isAuthenticated, clientMac);
+    const {
+        status: memberAuthorizationStatus,
+        errorCode: memberErrorCode,
+        retry: retryMemberAuthorization,
+    } = useGuestAuthorization(isAuthenticated, clientMac);
     const { agbText, loading: agbTextLoading } = useAgbText();
-    const { status: guestStatus, expiresAtUtc, authorize: authorizeGuest, reset: resetGuestAuthorization } = useGuestVisitorAuthorization(clientMac);
+    const {
+        status: guestStatus,
+        expiresAtUtc,
+        errorCode: guestErrorCode,
+        authorize: authorizeGuest,
+        reset: resetGuestAuthorization,
+    } = useGuestVisitorAuthorization(clientMac);
 
     const [guestPathChosen, setGuestPathChosen] = useState(false);
     const [guestAgreed, setGuestAgreed] = useState(false);
@@ -65,7 +76,10 @@ function App() {
     }
 
     if (isAuthenticated) {
-        const compactHero = Boolean(clientMac) && memberAuthorizationStatus === 'authorizing';
+        // 'idle' only lasts until the authorize effect's first run, but
+        // treating it as in-progress avoids rendering an empty panel then.
+        const memberAuthorizing = memberAuthorizationStatus === 'idle' || memberAuthorizationStatus === 'authorizing';
+        const compactHero = Boolean(clientMac) && memberAuthorizing;
         // There's no local "close" for an authenticated session the way
         // guestPathChosen/memberRedirectStarted can just be reset — the
         // browser holds a real signed-in cookie. Signing out is the actual
@@ -85,28 +99,28 @@ function App() {
                         body="You're signed in, but no device was detected to authorize. Please reconnect to the guest Wi-Fi and try again."
                     />
                 )}
-                {clientMac && memberAuthorizationStatus === 'authorizing' && (
+                {clientMac && memberAuthorizing && (
                     <ProgressStep
                         kicker="Member access"
                         onClose={signOutToChoose}
                         title="Connecting your device"
-                        body="You'll be moved to the member network automatically."
+                        body="This can take a few seconds while the network registers your device."
                     />
                 )}
                 {clientMac && memberAuthorizationStatus === 'authorized' && (
                     <ConnectedStep
                         networkLabel={config.memberNetworkLabel}
-                        bodyText="Your device is connected to the member network."
+                        bodyText="Your device is now connected."
                         expiresAtUtc={null}
                         originalUrl={originalUrl}
                     />
                 )}
                 {clientMac && memberAuthorizationStatus === 'error' && (
-                    <NoticeStep
+                    <AuthorizationErrorNotice
                         kicker="Member access"
+                        errorCode={memberErrorCode}
                         onClose={signOutToChoose}
-                        title="Something went wrong"
-                        body="Something went wrong authorizing your device. Please try reconnecting to the guest Wi-Fi."
+                        onRetry={retryMemberAuthorization}
                     />
                 )}
             </PortalLayout>
@@ -120,7 +134,7 @@ function App() {
                     kicker="Member access"
                     onClose={() => setMemberRedirectStarted(false)}
                     title="Redirecting to Microsoft 365"
-                    body={`Sign in with your ${config.orgName} account. You'll be moved to the member network automatically.`}
+                    body={`Sign in with your ${config.orgName} account. Your device will be connected automatically afterwards.`}
                 >
                     <TenantUrlChip tenant={config.tenant} />
                 </ProgressStep>
@@ -161,14 +175,26 @@ function App() {
             );
         }
 
+        if (guestStatus === 'authorizing') {
+            return (
+                <PortalLayout config={config} compactHero>
+                    <ProgressStep
+                        kicker="Guest access"
+                        title="Connecting your device"
+                        body="This can take a few seconds while the network registers your device."
+                    />
+                </PortalLayout>
+            );
+        }
+
         if (guestStatus === 'error') {
             return (
                 <PortalLayout config={config}>
-                    <NoticeStep
+                    <AuthorizationErrorNotice
                         kicker="Guest access"
+                        errorCode={guestErrorCode}
                         onClose={closeGuestFlow}
-                        title="Something went wrong"
-                        body="Something went wrong authorizing your device. Please try again."
+                        onRetry={() => authorizeGuest(guestAgreed)}
                     />
                 </PortalLayout>
             );
@@ -183,7 +209,6 @@ function App() {
                     agreed={guestAgreed}
                     onToggleAgree={() => setGuestAgreed((prev) => !prev)}
                     onConnect={() => authorizeGuest(guestAgreed)}
-                    connecting={guestStatus === 'authorizing'}
                     onClose={closeGuestFlow}
                 />
             </PortalLayout>

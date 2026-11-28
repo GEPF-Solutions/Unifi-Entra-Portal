@@ -12,7 +12,14 @@ public interface IUniFiClientService
     /// </summary>
     /// <param name="macAddress">MAC address of the client device, as reported by the UniFi redirect.</param>
     /// <param name="cancellationToken">Token to cancel the operation.</param>
-    Task AuthorizeGuestAsync(string macAddress, CancellationToken cancellationToken);
+    /// <returns>
+    /// UniFi's internal client UUID for the device — worth persisting, since
+    /// it lets the device be revoked later without it having to be connected
+    /// (see <see cref="UnauthorizeGuestAsync"/>).
+    /// </returns>
+    /// <exception cref="UniFiClientNotFoundException">No connected client currently has that MAC.</exception>
+    /// <exception cref="UniFiClientNotGuestException">UniFi says the device's network has no guest portal.</exception>
+    Task<string> AuthorizeGuestAsync(string macAddress, CancellationToken cancellationToken);
 
     /// <summary>
     /// Authorizes an anonymous guest's device for an explicit duration —
@@ -33,16 +40,35 @@ public interface IUniFiClientService
     /// couldn't be determined — refused rather than trusted.
     /// </exception>
     /// <exception cref="InvalidOperationException">
-    /// <see cref="Infrastructure.UniFiSettings.GuestNetworkCidr"/> is not
-    /// configured, or no connected client currently has that MAC.
+    /// <see cref="Infrastructure.UniFiSettings.GuestNetworkCidr"/> is not configured.
     /// </exception>
+    /// <exception cref="UniFiClientNotFoundException">No connected client currently has that MAC.</exception>
+    /// <exception cref="UniFiClientNotGuestException">UniFi says the device's network has no guest portal.</exception>
     Task AuthorizeGuestIfOnGuestNetworkAsync(string macAddress, int durationMinutes, CancellationToken cancellationToken);
 
     /// <summary>
+    /// Looks up UniFi's internal client UUID for a MAC address with a single
+    /// call (no retry), e.g. to backfill it for devices authorized before
+    /// the UUID was persisted.
+    /// </summary>
+    /// <param name="macAddress">MAC address of the client device.</param>
+    /// <param name="cancellationToken">Token to cancel the operation.</param>
+    /// <returns>The client UUID, or null if no connected client currently has that MAC.</returns>
+    Task<string?> FindClientIdAsync(string macAddress, CancellationToken cancellationToken);
+
+    /// <summary>
     /// Revokes a previously authorized guest device, e.g. because the user
-    /// is no longer eligible on re-validation.
+    /// is no longer eligible on re-validation. Tries the stored client UUID
+    /// first, which may work even while the device is offline, and falls
+    /// back to looking the device up by MAC (which requires it to be
+    /// connected) if there is no UUID or UniFi rejects it.
     /// </summary>
     /// <param name="macAddress">MAC address of the client device to revoke.</param>
+    /// <param name="knownClientId">UniFi client UUID persisted at sign-in, if any. Pass null to force a lookup by MAC.</param>
     /// <param name="cancellationToken">Token to cancel the operation.</param>
-    Task UnauthorizeGuestAsync(string macAddress, CancellationToken cancellationToken);
+    /// <returns>Which way the revoke reached the device.</returns>
+    /// <exception cref="UniFiClientNotFoundException">
+    /// The stored UUID was missing or rejected, and the device isn't connected right now.
+    /// </exception>
+    Task<RevocationMethod> UnauthorizeGuestAsync(string macAddress, string? knownClientId, CancellationToken cancellationToken);
 }

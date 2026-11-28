@@ -91,6 +91,18 @@ public class UniFiSettings
     public string GuestNetworkCidr { get; set; } = string.Empty;
 
     /// <summary>
+    /// How many times to look up a device in UniFi's connected-clients list
+    /// before giving up, waiting 2 seconds between attempts. UniFi's list can
+    /// lag well behind a device that has only just joined the network (and
+    /// may not report its DHCP-assigned IP yet), so a portal request that
+    /// arrives right after association would otherwise fail spuriously.
+    /// Keep the total wait (attempts × 2 s, plus UniFi round trips) well
+    /// under any reverse proxy's request timeout — commonly 30 s — or the
+    /// visitor sees an error while the backend is still retrying.
+    /// </summary>
+    public int ClientLookupMaxAttempts { get; set; } = 6;
+
+    /// <summary>
     /// Whether to accept the console's TLS certificate without validation.
     /// Only relevant when <see cref="UseCloudConnector"/> is false and the
     /// console has a self-signed certificate on the local network.

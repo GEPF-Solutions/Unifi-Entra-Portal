@@ -59,8 +59,66 @@ public class PortalControllerTests
         // Normalized to lowercase — see PortalController.Authorize.
         uniFiClient.Verify(c => c.AuthorizeGuestAsync("aa:bb:cc:dd:ee:ff", It.IsAny<CancellationToken>()), Times.Once);
         authorizedGuestRepository.Verify(
-            r => r.UpsertAsync("aa:bb:cc:dd:ee:ff", DefaultUserObjectId, It.IsAny<string?>(), It.IsAny<CancellationToken>()),
+            r => r.UpsertAsync("aa:bb:cc:dd:ee:ff", DefaultUserObjectId, It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()),
             Times.Once);
+    }
+
+    [Fact]
+    public async Task Authorize_PersistsTheUniFiClientIdForLaterRevocation()
+    {
+        var uniFiClient = new Mock<IUniFiClientService>();
+        uniFiClient.Setup(c => c.AuthorizeGuestAsync(It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync("client-uuid-1");
+        var gatingService = new Mock<IGatingService>();
+        gatingService.Setup(g => g.IsUserAllowed(It.IsAny<ClaimsPrincipal>())).Returns(true);
+        var authorizedGuestRepository = new Mock<IAuthorizedGuestRepository>();
+
+        var controller = CreateController(uniFiClient.Object, gatingService.Object, authorizedGuestRepository.Object);
+
+        await controller.Authorize(new AuthorizeGuestRequest { Mac = "AA:BB:CC:DD:EE:FF" }, CancellationToken.None);
+
+        authorizedGuestRepository.Verify(
+            r => r.UpsertAsync("aa:bb:cc:dd:ee:ff", DefaultUserObjectId, It.IsAny<string?>(), "client-uuid-1", It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    [Fact]
+    public async Task Authorize_WhenDeviceNotFound_ReturnsNotFoundAndDoesNotPersist()
+    {
+        var uniFiClient = new Mock<IUniFiClientService>();
+        uniFiClient
+            .Setup(c => c.AuthorizeGuestAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new UniFiClientNotFoundException("aa:bb:cc:dd:ee:ff"));
+        var gatingService = new Mock<IGatingService>();
+        gatingService.Setup(g => g.IsUserAllowed(It.IsAny<ClaimsPrincipal>())).Returns(true);
+        var authorizedGuestRepository = new Mock<IAuthorizedGuestRepository>();
+
+        var controller = CreateController(uniFiClient.Object, gatingService.Object, authorizedGuestRepository.Object);
+
+        var result = await controller.Authorize(new AuthorizeGuestRequest { Mac = "AA:BB:CC:DD:EE:FF" }, CancellationToken.None);
+
+        var notFound = Assert.IsType<NotFoundObjectResult>(result);
+        Assert.Equal("device_not_found", notFound.Value?.GetType().GetProperty("error")?.GetValue(notFound.Value));
+        authorizedGuestRepository.Verify(
+            r => r.UpsertAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+    [Fact]
+    public async Task Authorize_WhenUniFiSaysNotGuest_ReturnsConflict()
+    {
+        var uniFiClient = new Mock<IUniFiClientService>();
+        uniFiClient
+            .Setup(c => c.AuthorizeGuestAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new UniFiClientNotGuestException("aa:bb:cc:dd:ee:ff"));
+        var gatingService = new Mock<IGatingService>();
+        gatingService.Setup(g => g.IsUserAllowed(It.IsAny<ClaimsPrincipal>())).Returns(true);
+
+        var controller = CreateController(uniFiClient.Object, gatingService.Object);
+
+        var result = await controller.Authorize(new AuthorizeGuestRequest { Mac = "AA:BB:CC:DD:EE:FF" }, CancellationToken.None);
+
+        var conflict = Assert.IsType<ConflictObjectResult>(result);
+        Assert.Equal("client_not_guest", conflict.Value?.GetType().GetProperty("error")?.GetValue(conflict.Value));
     }
 
     [Fact]
@@ -78,7 +136,7 @@ public class PortalControllerTests
         Assert.IsType<ForbidResult>(result);
         uniFiClient.Verify(c => c.AuthorizeGuestAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
         authorizedGuestRepository.Verify(
-            r => r.UpsertAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()),
+            r => r.UpsertAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()),
             Times.Never);
     }
 
@@ -98,7 +156,7 @@ public class PortalControllerTests
         Assert.Equal(StatusCodes.Status500InternalServerError, statusResult.StatusCode);
         uniFiClient.Verify(c => c.AuthorizeGuestAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
         authorizedGuestRepository.Verify(
-            r => r.UpsertAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()),
+            r => r.UpsertAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()),
             Times.Never);
     }
 
@@ -120,7 +178,7 @@ public class PortalControllerTests
         var statusResult = Assert.IsType<ObjectResult>(result);
         Assert.Equal(StatusCodes.Status502BadGateway, statusResult.StatusCode);
         authorizedGuestRepository.Verify(
-            r => r.UpsertAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()),
+            r => r.UpsertAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()),
             Times.Never);
     }
 
@@ -132,7 +190,7 @@ public class PortalControllerTests
         gatingService.Setup(g => g.IsUserAllowed(It.IsAny<ClaimsPrincipal>())).Returns(true);
         var authorizedGuestRepository = new Mock<IAuthorizedGuestRepository>();
         authorizedGuestRepository
-            .Setup(r => r.UpsertAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .Setup(r => r.UpsertAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new InvalidOperationException("db unavailable"));
 
         var controller = CreateController(uniFiClient.Object, gatingService.Object, authorizedGuestRepository.Object);

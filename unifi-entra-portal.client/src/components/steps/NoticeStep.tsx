@@ -9,6 +9,10 @@ interface NoticeStepProps {
     title: string;
     /** Body copy explaining what happened and what to do next. */
     body: string;
+    /** Label for an optional action button under the body, e.g. "Try again". Rendered only together with `onAction`. */
+    actionLabel?: string;
+    /** Called when the action button is clicked. */
+    onAction?: () => void;
 }
 
 /**
@@ -17,9 +21,10 @@ interface NoticeStepProps {
  * design_handoff_wlan_captive_portal/README.md leaves undesigned ("the
  * error state isn't designed yet"). Structurally identical to the Choose
  * step's kicker→headline→intro and the Terms step's kicker→title: no icon,
- * just a title and body stacked under the optional kicker/close row.
+ * just a title and body stacked under the optional kicker/close row, plus
+ * an optional action button (e.g. retry) pinned to the bottom.
  */
-export function NoticeStep({ kicker, onClose, title, body }: NoticeStepProps) {
+export function NoticeStep({ kicker, onClose, title, body, actionLabel, onAction }: NoticeStepProps) {
     const hasTopRow = Boolean(kicker || onClose);
 
     return (
@@ -38,6 +43,11 @@ export function NoticeStep({ kicker, onClose, title, body }: NoticeStepProps) {
                 <h2 className="portal-notice-title">{title}</h2>
                 <p className="portal-notice-body">{body}</p>
             </div>
+            {actionLabel && onAction && (
+                <button type="button" className="portal-secondary-btn" onClick={onAction}>
+                    {actionLabel}
+                </button>
+            )}
         </>
     );
 }

@@ -13,6 +13,23 @@ public class AuthorizedGuest
     /// <summary>MAC address of the authorized client device (colon-separated hex).</summary>
     public string MacAddress { get; set; } = string.Empty;
 
+    /// <summary>
+    /// UniFi's internal client UUID for this device, captured at sign-in.
+    /// Lets revalidation revoke the device without first finding it in
+    /// UniFi's connected-clients list (i.e. possibly while it's offline).
+    /// Null for rows created before this was stored, until backfilled.
+    /// </summary>
+    public string? ClientId { get; set; }
+
+    /// <summary>
+    /// Set when revalidation revoked this device by its stored
+    /// <see cref="ClientId"/> while it may have been offline — a path UniFi
+    /// isn't verified to honour. The row is kept until the device is next
+    /// seen connected and revoked again via a lookup, so an ineffective
+    /// revoke can't silently drop it from tracking. Null otherwise.
+    /// </summary>
+    public DateTimeOffset? RevokedAtUtc { get; set; }
+
     /// <summary>Entra ID object ID (oid claim) of the user who authorized this device.</summary>
     public string UserObjectId { get; set; } = string.Empty;
 

@@ -94,6 +94,15 @@ public class GuestRevalidationBackgroundService : BackgroundService
 
         foreach (var guest in guests)
         {
+            // Already revoked by stored client id, awaiting confirmation —
+            // the owner's eligibility no longer matters (signing in again
+            // clears the flag), so skip the Graph lookup entirely.
+            if (guest.RevokedAtUtc is not null)
+            {
+                await ConfirmRevocationAsync(guest, repository, uniFiClient, cancellationToken);
+                continue;
+            }
+
             if (!eligibilityByUser.TryGetValue(guest.UserObjectId, out var eligibilityTask))
             {
                 eligibilityTask = eligibilityService.IsEligibleAsync(guest.UserObjectId, cancellationToken);
@@ -124,16 +133,96 @@ public class GuestRevalidationBackgroundService : BackgroundService
             if (isEligible)
             {
                 await repository.MarkValidatedAsync(guest.MacAddress, cancellationToken);
+                await BackfillClientIdAsync(guest, repository, uniFiClient, cancellationToken);
                 return;
             }
 
             _logger.LogInformation("Revoking UniFi authorization for {Mac}: user no longer eligible", guest.MacAddress);
-            await uniFiClient.UnauthorizeGuestAsync(guest.MacAddress, cancellationToken);
-            await repository.DeleteAsync(guest.MacAddress, cancellationToken);
+            var method = await uniFiClient.UnauthorizeGuestAsync(guest.MacAddress, guest.ClientId, cancellationToken);
+            if (method == RevocationMethod.Lookup)
+            {
+                await repository.DeleteAsync(guest.MacAddress, cancellationToken);
+                return;
+            }
+
+            // UniFi accepted the stored id, but the device may have been
+            // offline and it's unverified that UniFi honours that — keep
+            // the row until a lookup-based revoke confirms it.
+            await repository.MarkRevokedAsync(guest.MacAddress, cancellationToken);
+            _logger.LogInformation("Revoked {Mac} by stored client id; keeping it tracked until it's seen connected and revoked again", guest.MacAddress);
+        }
+        catch (UniFiClientNotFoundException)
+        {
+            // Expected for an offline device with no stored client id, every
+            // cycle until it reconnects — not worth an error each hour.
+            _logger.LogWarning("Couldn't revoke {Mac}: it's offline and has no stored UniFi client id; will retry next cycle", guest.MacAddress);
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to re-validate guest {Mac}; leaving their access unchanged this cycle", guest.MacAddress);
+        }
+    }
+
+    /// <summary>
+    /// For a device revoked by stored client id: once it shows up in UniFi's
+    /// connected-clients list again, revokes it via that lookup (harmless if
+    /// the first revoke worked, essential if it didn't) and only then stops
+    /// tracking it. Swallows failures like <see cref="RevalidateOneAsync"/>.
+    /// </summary>
+    private async Task ConfirmRevocationAsync(
+        AuthorizedGuest guest,
+        IAuthorizedGuestRepository repository,
+        IUniFiClientService uniFiClient,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await uniFiClient.UnauthorizeGuestAsync(guest.MacAddress, knownClientId: null, cancellationToken);
+            await repository.DeleteAsync(guest.MacAddress, cancellationToken);
+            _logger.LogInformation("Confirmed revocation of {Mac} (revoked {RevokedAtUtc}); no longer tracking it", guest.MacAddress, guest.RevokedAtUtc);
+        }
+        catch (UniFiClientNotFoundException)
+        {
+            // Still offline — the normal state for a revoked device; check again next cycle.
+            _logger.LogDebug("Revoked device {Mac} still offline; confirmation pending", guest.MacAddress);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Couldn't confirm revocation of {Mac}; will retry next cycle", guest.MacAddress);
+        }
+    }
+
+    /// <summary>
+    /// Stores the UniFi client UUID for a device tracked before UUIDs were
+    /// persisted at sign-in, if the device happens to be connected right now.
+    /// Best-effort: a failure here only means trying again next cycle, so
+    /// it's logged as a warning rather than failing the device's revalidation.
+    /// </summary>
+    private async Task BackfillClientIdAsync(
+        AuthorizedGuest guest,
+        IAuthorizedGuestRepository repository,
+        IUniFiClientService uniFiClient,
+        CancellationToken cancellationToken)
+    {
+        if (!string.IsNullOrEmpty(guest.ClientId))
+        {
+            return;
+        }
+
+        try
+        {
+            var clientId = await uniFiClient.FindClientIdAsync(guest.MacAddress, cancellationToken);
+            if (clientId is null)
+            {
+                return;
+            }
+
+            await repository.SetClientIdAsync(guest.MacAddress, clientId, cancellationToken);
+            _logger.LogInformation("Stored UniFi client id {ClientId} for {Mac}", clientId, guest.MacAddress);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Couldn't backfill the UniFi client id for {Mac}; will retry next cycle", guest.MacAddress);
         }
     }
 }
