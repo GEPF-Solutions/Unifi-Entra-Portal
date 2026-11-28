@@ -47,7 +47,7 @@ public class GuestRevalidationBackgroundServiceTests
         await service.RevalidateAllAsync(CancellationToken.None);
 
         repository.Verify(r => r.MarkValidatedAsync("AA:BB:CC:DD:EE:FF", It.IsAny<CancellationToken>()), Times.Once);
-        uniFiClient.Verify(c => c.UnauthorizeGuestAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+        uniFiClient.Verify(c => c.UnauthorizeGuestAsync(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Never);
         repository.Verify(r => r.DeleteAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
@@ -58,12 +58,150 @@ public class GuestRevalidationBackgroundServiceTests
         var guest = new AuthorizedGuest { MacAddress = "AA:BB:CC:DD:EE:FF", UserObjectId = "user-1" };
         repository.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync([guest]);
         eligibility.Setup(e => e.IsEligibleAsync("user-1", It.IsAny<CancellationToken>())).ReturnsAsync(false);
+        uniFiClient
+            .Setup(c => c.UnauthorizeGuestAsync(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(RevocationMethod.Lookup);
 
         await service.RevalidateAllAsync(CancellationToken.None);
 
-        uniFiClient.Verify(c => c.UnauthorizeGuestAsync("AA:BB:CC:DD:EE:FF", It.IsAny<CancellationToken>()), Times.Once);
+        uniFiClient.Verify(c => c.UnauthorizeGuestAsync("AA:BB:CC:DD:EE:FF", It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Once);
         repository.Verify(r => r.DeleteAsync("AA:BB:CC:DD:EE:FF", It.IsAny<CancellationToken>()), Times.Once);
         repository.Verify(r => r.MarkValidatedAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task RevalidateAllAsync_WhenRevokingAGuestWithAStoredClientId_PassesItToUniFi()
+    {
+        var (service, repository, eligibility, uniFiClient) = CreateService();
+        var guest = new AuthorizedGuest { MacAddress = "aa:bb:cc:dd:ee:ff", UserObjectId = "user-1", ClientId = "client-uuid-1" };
+        repository.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync([guest]);
+        eligibility.Setup(e => e.IsEligibleAsync("user-1", It.IsAny<CancellationToken>())).ReturnsAsync(false);
+
+        await service.RevalidateAllAsync(CancellationToken.None);
+
+        uniFiClient.Verify(c => c.UnauthorizeGuestAsync("aa:bb:cc:dd:ee:ff", "client-uuid-1", It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task RevalidateAllAsync_WhenRevokedByStoredClientId_KeepsRowMarkedRevokedInsteadOfDeleting()
+    {
+        var (service, repository, eligibility, uniFiClient) = CreateService();
+        var guest = new AuthorizedGuest { MacAddress = "aa:bb:cc:dd:ee:ff", UserObjectId = "user-1", ClientId = "client-uuid-1" };
+        repository.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync([guest]);
+        eligibility.Setup(e => e.IsEligibleAsync("user-1", It.IsAny<CancellationToken>())).ReturnsAsync(false);
+        uniFiClient
+            .Setup(c => c.UnauthorizeGuestAsync(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(RevocationMethod.StoredClientId);
+
+        await service.RevalidateAllAsync(CancellationToken.None);
+
+        repository.Verify(r => r.MarkRevokedAsync("aa:bb:cc:dd:ee:ff", It.IsAny<CancellationToken>()), Times.Once);
+        repository.Verify(r => r.DeleteAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task RevalidateAllAsync_WhenRevokedDeviceIsSeenAgain_RevokesViaLookupAndDeletesWithoutCheckingEligibility()
+    {
+        var (service, repository, eligibility, uniFiClient) = CreateService();
+        var guest = new AuthorizedGuest
+        {
+            MacAddress = "aa:bb:cc:dd:ee:ff",
+            UserObjectId = "user-1",
+            ClientId = "client-uuid-1",
+            RevokedAtUtc = DateTimeOffset.UtcNow.AddHours(-3),
+        };
+        repository.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync([guest]);
+        uniFiClient
+            .Setup(c => c.UnauthorizeGuestAsync("aa:bb:cc:dd:ee:ff", null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(RevocationMethod.Lookup);
+
+        await service.RevalidateAllAsync(CancellationToken.None);
+
+        // knownClientId: null forces the lookup path, i.e. a device UniFi currently lists.
+        uniFiClient.Verify(c => c.UnauthorizeGuestAsync("aa:bb:cc:dd:ee:ff", null, It.IsAny<CancellationToken>()), Times.Once);
+        repository.Verify(r => r.DeleteAsync("aa:bb:cc:dd:ee:ff", It.IsAny<CancellationToken>()), Times.Once);
+        eligibility.Verify(e => e.IsEligibleAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task RevalidateAllAsync_WhenRevokedDeviceIsStillOffline_KeepsTrackingIt()
+    {
+        var (service, repository, _, uniFiClient) = CreateService();
+        var guest = new AuthorizedGuest
+        {
+            MacAddress = "aa:bb:cc:dd:ee:ff",
+            UserObjectId = "user-1",
+            RevokedAtUtc = DateTimeOffset.UtcNow.AddHours(-3),
+        };
+        repository.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync([guest]);
+        uniFiClient
+            .Setup(c => c.UnauthorizeGuestAsync(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new UniFiClientNotFoundException("aa:bb:cc:dd:ee:ff"));
+
+        await service.RevalidateAllAsync(CancellationToken.None);
+
+        repository.Verify(r => r.DeleteAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task RevalidateAllAsync_WhenIneligibleDeviceIsOfflineWithoutClientId_KeepsRowForNextCycle()
+    {
+        var (service, repository, eligibility, uniFiClient) = CreateService();
+        var guest = new AuthorizedGuest { MacAddress = "aa:bb:cc:dd:ee:ff", UserObjectId = "user-1" };
+        repository.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync([guest]);
+        eligibility.Setup(e => e.IsEligibleAsync("user-1", It.IsAny<CancellationToken>())).ReturnsAsync(false);
+        uniFiClient
+            .Setup(c => c.UnauthorizeGuestAsync(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new UniFiClientNotFoundException("aa:bb:cc:dd:ee:ff"));
+
+        await service.RevalidateAllAsync(CancellationToken.None);
+
+        repository.Verify(r => r.DeleteAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+        repository.Verify(r => r.MarkRevokedAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task RevalidateAllAsync_WhenEligibleGuestHasNoClientIdAndIsConnected_BackfillsIt()
+    {
+        var (service, repository, eligibility, uniFiClient) = CreateService();
+        var guest = new AuthorizedGuest { MacAddress = "aa:bb:cc:dd:ee:ff", UserObjectId = "user-1" };
+        repository.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync([guest]);
+        eligibility.Setup(e => e.IsEligibleAsync("user-1", It.IsAny<CancellationToken>())).ReturnsAsync(true);
+        uniFiClient.Setup(c => c.FindClientIdAsync("aa:bb:cc:dd:ee:ff", It.IsAny<CancellationToken>())).ReturnsAsync("client-uuid-1");
+
+        await service.RevalidateAllAsync(CancellationToken.None);
+
+        repository.Verify(r => r.SetClientIdAsync("aa:bb:cc:dd:ee:ff", "client-uuid-1", It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task RevalidateAllAsync_WhenEligibleGuestAlreadyHasClientId_DoesNotLookItUp()
+    {
+        var (service, repository, eligibility, uniFiClient) = CreateService();
+        var guest = new AuthorizedGuest { MacAddress = "aa:bb:cc:dd:ee:ff", UserObjectId = "user-1", ClientId = "client-uuid-1" };
+        repository.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync([guest]);
+        eligibility.Setup(e => e.IsEligibleAsync("user-1", It.IsAny<CancellationToken>())).ReturnsAsync(true);
+
+        await service.RevalidateAllAsync(CancellationToken.None);
+
+        uniFiClient.Verify(c => c.FindClientIdAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task RevalidateAllAsync_WhenBackfillLookupFails_StillMarksGuestValidated()
+    {
+        var (service, repository, eligibility, uniFiClient) = CreateService();
+        var guest = new AuthorizedGuest { MacAddress = "aa:bb:cc:dd:ee:ff", UserObjectId = "user-1" };
+        repository.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync([guest]);
+        eligibility.Setup(e => e.IsEligibleAsync("user-1", It.IsAny<CancellationToken>())).ReturnsAsync(true);
+        uniFiClient
+            .Setup(c => c.FindClientIdAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new HttpRequestException("UniFi unreachable"));
+
+        await service.RevalidateAllAsync(CancellationToken.None);
+
+        repository.Verify(r => r.MarkValidatedAsync("aa:bb:cc:dd:ee:ff", It.IsAny<CancellationToken>()), Times.Once);
+        repository.Verify(r => r.SetClientIdAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
@@ -80,7 +218,7 @@ public class GuestRevalidationBackgroundServiceTests
         await service.RevalidateAllAsync(CancellationToken.None);
 
         repository.Verify(r => r.MarkValidatedAsync("BB:BB:BB:BB:BB:BB", It.IsAny<CancellationToken>()), Times.Once);
-        uniFiClient.Verify(c => c.UnauthorizeGuestAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+        uniFiClient.Verify(c => c.UnauthorizeGuestAsync(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
@@ -97,7 +235,7 @@ public class GuestRevalidationBackgroundServiceTests
         eligibility.Verify(e => e.IsEligibleAsync("user-1", It.IsAny<CancellationToken>()), Times.Once);
         repository.Verify(r => r.MarkValidatedAsync("AA:AA:AA:AA:AA:AA", It.IsAny<CancellationToken>()), Times.Once);
         repository.Verify(r => r.MarkValidatedAsync("BB:BB:BB:BB:BB:BB", It.IsAny<CancellationToken>()), Times.Once);
-        uniFiClient.Verify(c => c.UnauthorizeGuestAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+        uniFiClient.Verify(c => c.UnauthorizeGuestAsync(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
@@ -112,8 +250,8 @@ public class GuestRevalidationBackgroundServiceTests
         await service.RevalidateAllAsync(CancellationToken.None);
 
         eligibility.Verify(e => e.IsEligibleAsync("user-1", It.IsAny<CancellationToken>()), Times.Once);
-        uniFiClient.Verify(c => c.UnauthorizeGuestAsync("AA:AA:AA:AA:AA:AA", It.IsAny<CancellationToken>()), Times.Once);
-        uniFiClient.Verify(c => c.UnauthorizeGuestAsync("BB:BB:BB:BB:BB:BB", It.IsAny<CancellationToken>()), Times.Once);
+        uniFiClient.Verify(c => c.UnauthorizeGuestAsync("AA:AA:AA:AA:AA:AA", It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Once);
+        uniFiClient.Verify(c => c.UnauthorizeGuestAsync("BB:BB:BB:BB:BB:BB", It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]

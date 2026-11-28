@@ -122,6 +122,27 @@ accepted tradeoff, not an oversight. True "no expiry" (omitting
 the field as optional but never documents what omitting it actually does,
 so the verified documented max was used instead.
 
+**Updated 2026-11-28 — offboarding offline devices:** revoking via the
+Integration API needs the client's UUID, and the only way to get one is
+"List Connected Clients", so a device offline at revalidation time couldn't
+be revoked. Now the UUID is stored in `AuthorizedGuests.ClientId` at
+sign-in (and backfilled by revalidation for older rows while the device
+is online), and `UnauthorizeGuestAsync` tries it first, falling back to the
+MAC lookup. **Still unverified:** whether UniFi accepts an action on an
+offline client's UUID. The first real revocation answers it: look for
+"Revoked {Mac} using its stored UniFi client id" (accepted) versus
+"Revoking … by stored UniFi client id … failed; falling back" (rejected)
+in the logs. Because "accepted" doesn't prove UniFi actually revoked an
+offline device, such a row isn't deleted: it gets `RevokedAtUtc` set, and
+each later pass revokes it again via MAC lookup once the device is seen
+connected — only then is the row deleted ("Confirmed revocation of …").
+If that confirming revoke itself errors for an already-revoked device,
+it'll show as an hourly "Couldn't confirm revocation" warning.
+If it doesn't work, the fallback plan is a much shorter
+`AuthorizeDurationMinutes` (e.g. 30 days) so access lapses on its own.
+Revalidation now runs hourly (`Revalidation:IntervalHours`, was 24) to
+narrow the window either way.
+
 ## Hosting requirements
 - Public, real HTTPS endpoint with a trusted (non-self-signed) certificate —
   devices in the pending/pre-auth state generally won't complete an OAuth

@@ -16,7 +16,7 @@ public class AuthorizedGuestRepository : IAuthorizedGuestRepository
     }
 
     /// <inheritdoc />
-    public async Task UpsertAsync(string macAddress, string userObjectId, string? userPrincipalName, CancellationToken cancellationToken)
+    public async Task UpsertAsync(string macAddress, string userObjectId, string? userPrincipalName, string? clientId, CancellationToken cancellationToken)
     {
         var now = DateTimeOffset.UtcNow;
         var existing = await FindTrackedOrQueryAsync(macAddress, cancellationToken);
@@ -26,6 +26,8 @@ public class AuthorizedGuestRepository : IAuthorizedGuestRepository
             existing.UserObjectId = userObjectId;
             existing.UserPrincipalName = userPrincipalName;
             existing.AuthorizedAtUtc = now;
+            existing.ClientId = clientId ?? existing.ClientId;
+            existing.RevokedAtUtc = null;
             await _context.SaveChangesAsync(cancellationToken);
             return;
         }
@@ -35,6 +37,7 @@ public class AuthorizedGuestRepository : IAuthorizedGuestRepository
             MacAddress = macAddress,
             UserObjectId = userObjectId,
             UserPrincipalName = userPrincipalName,
+            ClientId = clientId,
             AuthorizedAtUtc = now,
         });
 
@@ -53,6 +56,8 @@ public class AuthorizedGuestRepository : IAuthorizedGuestRepository
             winner.UserObjectId = userObjectId;
             winner.UserPrincipalName = userPrincipalName;
             winner.AuthorizedAtUtc = now;
+            winner.ClientId = clientId ?? winner.ClientId;
+            winner.RevokedAtUtc = null;
             await _context.SaveChangesAsync(cancellationToken);
         }
     }
@@ -71,6 +76,32 @@ public class AuthorizedGuestRepository : IAuthorizedGuestRepository
         }
 
         existing.LastValidatedAtUtc = DateTimeOffset.UtcNow;
+        await _context.SaveChangesAsync(cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public async Task SetClientIdAsync(string macAddress, string clientId, CancellationToken cancellationToken)
+    {
+        var existing = await FindTrackedOrQueryAsync(macAddress, cancellationToken);
+        if (existing is null)
+        {
+            return;
+        }
+
+        existing.ClientId = clientId;
+        await _context.SaveChangesAsync(cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public async Task MarkRevokedAsync(string macAddress, CancellationToken cancellationToken)
+    {
+        var existing = await FindTrackedOrQueryAsync(macAddress, cancellationToken);
+        if (existing is null)
+        {
+            return;
+        }
+
+        existing.RevokedAtUtc = DateTimeOffset.UtcNow;
         await _context.SaveChangesAsync(cancellationToken);
     }
 

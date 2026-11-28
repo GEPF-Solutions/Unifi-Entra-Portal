@@ -27,13 +27,16 @@ public class GuestEndpointAuthTests : IClassFixture<WebApplicationFactory<Unifi_
     /// </summary>
     private sealed class ThrowingUniFiClientService : IUniFiClientService
     {
-        public Task AuthorizeGuestAsync(string macAddress, CancellationToken cancellationToken) =>
+        public Task<string> AuthorizeGuestAsync(string macAddress, CancellationToken cancellationToken) =>
             throw new InvalidOperationException("no real UniFi controller in tests");
 
         public Task AuthorizeGuestIfOnGuestNetworkAsync(string macAddress, int durationMinutes, CancellationToken cancellationToken) =>
             throw new InvalidOperationException("no real UniFi controller in tests");
 
-        public Task UnauthorizeGuestAsync(string macAddress, CancellationToken cancellationToken) =>
+        public Task<string?> FindClientIdAsync(string macAddress, CancellationToken cancellationToken) =>
+            throw new InvalidOperationException("no real UniFi controller in tests");
+
+        public Task<RevocationMethod> UnauthorizeGuestAsync(string macAddress, string? knownClientId, CancellationToken cancellationToken) =>
             throw new InvalidOperationException("no real UniFi controller in tests");
     }
 

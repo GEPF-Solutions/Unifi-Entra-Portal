@@ -119,9 +119,20 @@ public class PortalController : ControllerBase
             return StatusCode(StatusCodes.Status500InternalServerError);
         }
 
+        string clientId;
         try
         {
-            await _uniFiClient.AuthorizeGuestAsync(mac, cancellationToken);
+            clientId = await _uniFiClient.AuthorizeGuestAsync(mac, cancellationToken);
+        }
+        catch (UniFiClientNotFoundException ex)
+        {
+            _logger.LogWarning(ex, "Failed to authorize {Mac} for {User}: UniFi doesn't list the device as connected", mac, User.Identity?.Name);
+            return NotFound(new { success = false, error = "device_not_found" });
+        }
+        catch (UniFiClientNotGuestException ex)
+        {
+            _logger.LogError(ex, "Failed to authorize {Mac} for {User}: UniFi says its network has no guest portal; check the network's Hotspot settings", mac, User.Identity?.Name);
+            return Conflict(new { success = false, error = "client_not_guest" });
         }
         catch (Exception ex)
         {
@@ -132,7 +143,7 @@ public class PortalController : ControllerBase
         var userPrincipalName = User.FindFirst("preferred_username")?.Value;
         try
         {
-            await _authorizedGuestRepository.UpsertAsync(mac, userObjectId, userPrincipalName, cancellationToken);
+            await _authorizedGuestRepository.UpsertAsync(mac, userObjectId, userPrincipalName, clientId, cancellationToken);
         }
         catch (Exception ex)
         {

@@ -107,6 +107,36 @@ public class GuestControllerTests
     }
 
     [Fact]
+    public async Task Authorize_WhenDeviceNotFound_ReturnsNotFoundWithDeviceNotFoundCode()
+    {
+        var uniFiClient = new Mock<IUniFiClientService>();
+        uniFiClient
+            .Setup(c => c.AuthorizeGuestIfOnGuestNetworkAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new UniFiClientNotFoundException("aa:bb:cc:dd:ee:ff"));
+        var controller = CreateController(uniFiClient.Object);
+
+        var result = await controller.Authorize(new GuestAgbAuthorizeRequest { Mac = "AA:BB:CC:DD:EE:FF", AgbAccepted = true }, CancellationToken.None);
+
+        var notFound = Assert.IsType<NotFoundObjectResult>(result);
+        Assert.Equal("device_not_found", notFound.Value?.GetType().GetProperty("error")?.GetValue(notFound.Value));
+    }
+
+    [Fact]
+    public async Task Authorize_WhenUniFiSaysNotGuest_ReturnsConflictWithClientNotGuestCode()
+    {
+        var uniFiClient = new Mock<IUniFiClientService>();
+        uniFiClient
+            .Setup(c => c.AuthorizeGuestIfOnGuestNetworkAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new UniFiClientNotGuestException("aa:bb:cc:dd:ee:ff"));
+        var controller = CreateController(uniFiClient.Object);
+
+        var result = await controller.Authorize(new GuestAgbAuthorizeRequest { Mac = "AA:BB:CC:DD:EE:FF", AgbAccepted = true }, CancellationToken.None);
+
+        var conflict = Assert.IsType<ConflictObjectResult>(result);
+        Assert.Equal("client_not_guest", conflict.Value?.GetType().GetProperty("error")?.GetValue(conflict.Value));
+    }
+
+    [Fact]
     public void GetAgbText_ReturnsConfiguredAgbText()
     {
         var uniFiClient = new Mock<IUniFiClientService>();

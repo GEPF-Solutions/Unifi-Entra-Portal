@@ -26,11 +26,18 @@ namespace Unifi_Entra_Portal.Server.DbModel.Migrations
                     b.Property<DateTimeOffset>("AuthorizedAtUtc")
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("ClientId")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
                     b.Property<DateTimeOffset?>("LastValidatedAtUtc")
                         .HasColumnType("TEXT");
 
                     b.Property<string>("MacAddress")
                         .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTimeOffset?>("RevokedAtUtc")
                         .HasColumnType("TEXT");
 
                     b.Property<string>("UserObjectId")
